@@ -3,9 +3,9 @@
 // Restart control with a two-step confirmation. Restart is destructive to the
 // current simulation state, so the action is disabled while pending and shows
 // explicit success/failure feedback. Requires an extra confirm click before
-// the POST is issued.
+// the POST is issued. Feedback timers are cleared on unmount to avoid leakage.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface RestartControlProps {
   onRestart: () => Promise<boolean>;
@@ -15,6 +15,16 @@ interface RestartControlProps {
 export function RestartControl({ onRestart, restarting }: RestartControlProps) {
   const [confirming, setConfirming] = useState(false);
   const [feedback, setFeedback] = useState<"ok" | "fail" | null>(null);
+  const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearFeedbackTimer = () => {
+    if (feedbackTimer.current) {
+      clearTimeout(feedbackTimer.current);
+      feedbackTimer.current = null;
+    }
+  };
+
+  useEffect(() => () => clearFeedbackTimer(), []);
 
   const begin = () => setConfirming(true);
   const cancel = () => {
@@ -24,13 +34,12 @@ export function RestartControl({ onRestart, restarting }: RestartControlProps) {
   const commit = async () => {
     setConfirming(false);
     const ok = await onRestart();
+    clearFeedbackTimer();
     setFeedback(ok ? "ok" : "fail");
-    if (ok) {
-      // Rehydrate happens via the socket reset; clear feedback shortly after.
-      setTimeout(() => setFeedback(null), 4000);
-    } else {
-      setTimeout(() => setFeedback(null), 6000);
-    }
+    feedbackTimer.current = setTimeout(
+      () => setFeedback(null),
+      ok ? 4000 : 6000,
+    );
   };
 
   if (confirming) {
@@ -71,12 +80,20 @@ export function RestartControl({ onRestart, restarting }: RestartControlProps) {
         {restarting ? "RESTARTING…" : "RESTART MISSION"}
       </button>
       {feedback === "ok" && (
-        <span className="font-mono text-[10px] text-stable-green" role="status">
+        <span
+          className="font-mono text-[10px] text-stable-green"
+          role="status"
+          aria-live="polite"
+        >
           RESTARTED
         </span>
       )}
       {feedback === "fail" && (
-        <span className="font-mono text-[10px] text-critical-vermilion" role="status">
+        <span
+          className="font-mono text-[10px] text-critical-vermilion"
+          role="status"
+          aria-live="polite"
+        >
           RESTART FAILED
         </span>
       )}

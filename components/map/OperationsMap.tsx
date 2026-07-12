@@ -15,13 +15,14 @@ import type mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 import { buildMapData, SEVERITY_COLOR } from "@/lib/map-data";
 import { MAPBOX_TOKEN } from "@/lib/config";
-import type { MissionContext, MissionEvent } from "@/lib/types";
+import type { LayerVisibility, MissionContext, MissionEvent } from "@/lib/types";
 import { MapLegend, MapControls } from "./MapControls";
 import { MapUnavailable, SpatialContext } from "./MapUnavailable";
 
 interface OperationsMapProps {
   events: MissionEvent[];
   context: MissionContext | null;
+  layers?: LayerVisibility;
 }
 
 const SOURCE_EPICENTER = "mc-epicenter";
@@ -33,8 +34,12 @@ const LAYER_EVENTS = "mc-events-layer";
 
 const DARK_STYLE = "mapbox://styles/mapbox/dark-v11";
 
-export function OperationsMap({ events, context }: OperationsMapProps) {
+export function OperationsMap({ events, context, layers }: OperationsMapProps) {
   const data = useMemo(() => buildMapData(context, events), [context, events]);
+  const layerState = useMemo(
+    () => layers ?? { epicenter: true, radius: true, events: true },
+    [layers],
+  );
   const hasToken = MAPBOX_TOKEN.length > 0;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
@@ -160,12 +165,13 @@ export function OperationsMap({ events, context }: OperationsMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasToken, mountKey]);
 
-  // Imperatively update source data when the contract data changes.
+  // Imperatively update source data + layer visibility when data or toggles change.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || status !== "ready") return;
     pushData(map, data);
-  }, [data, status]);
+    applyLayerVisibility(map, layerState);
+  }, [data, status, layerState]);
 
   const recenter = () => {
     const map = mapRef.current;
@@ -216,6 +222,25 @@ export function OperationsMap({ events, context }: OperationsMapProps) {
       )}
     </div>
   );
+}
+
+function applyLayerVisibility(
+  map: mapboxgl.Map,
+  layerState: LayerVisibility,
+) {
+  // Apply layer-visibility toggles. Safe to call before/after the map is ready;
+  // it no-ops for layers that don't yet exist.
+  for (const [layer, visible] of [
+    [LAYER_EPICENTER, layerState.epicenter],
+    [LAYER_RADIUS, layerState.radius],
+    [LAYER_RADIUS + "-outline", layerState.radius],
+    [LAYER_EVENTS, layerState.events],
+  ] as const) {
+    if (map.getLayer(layer)) {
+      if (visible) map.setLayoutProperty(layer, "visibility", "visible");
+      else map.setLayoutProperty(layer, "visibility", "none");
+    }
+  }
 }
 
 function pushData(
