@@ -1,4 +1,5 @@
 import type { ConnectionStatus, OverallRisk, RuntimeStatus } from "@/lib/types";
+import type { ReactNode } from "react";
 
 interface MissionHeaderProps {
   scenarioName: string;
@@ -9,8 +10,7 @@ interface MissionHeaderProps {
   eventCount: number;
   clock: string;
   onOverview: () => void;
-  onRestart: () => void;
-  restarting: boolean;
+  restartControl: ReactNode;
 }
 
 const RISK_STYLES: Record<OverallRisk, string> = {
@@ -44,8 +44,7 @@ export function MissionHeader({
   eventCount,
   clock,
   onOverview,
-  onRestart,
-  restarting,
+  restartControl,
 }: MissionHeaderProps) {
   return (
     <header className="flex justify-between items-center h-12 px-6 w-full bg-carbon border-b border-steel-line shrink-0 z-40">
@@ -102,14 +101,7 @@ export function MissionHeader({
           >
             OVERVIEW
           </button>
-          <button
-            type="button"
-            onClick={onRestart}
-            disabled={restarting}
-            className="px-3 py-1 border border-critical-vermilion/50 rounded-sm bg-critical-vermilion/10 text-critical-vermilion hover:bg-critical-vermilion/20 transition-colors font-display text-sm tracking-wide disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {restarting ? "RESTARTING…" : "RESTART MISSION"}
-          </button>
+          {restartControl}
         </div>
       </div>
     </header>
