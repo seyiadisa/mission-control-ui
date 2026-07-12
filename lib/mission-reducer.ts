@@ -41,7 +41,6 @@ export function createInitialState(): MissionState {
     feed: [],
     latestFeedItem: null,
     errorMessage: null,
-    snapshotGeneration: 0,
   };
 }
 
@@ -88,60 +87,203 @@ function seedAgents(
   return agents;
 }
 
+// Merge helper: combine two arrays by a stable key, preserving order (live
+// entries first, then any unique snapshot entries) and deduping by key.
+function mergeByKey<T>(
+  live: T[],
+  snapshotItems: T[] | undefined,
+  key: (item: T) => string,
+): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const item of live) {
+    const k = key(item);
+    if (!seen.has(k)) {
+      seen.add(k);
+      merged.push(item);
+    }
+  }
+  if (snapshotItems) {
+    for (const item of snapshotItems) {
+      const k = key(item);
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(item);
+      }
+    }
+  }
+  return merged;
+}
+
+// Choose the newest valid plan: prefer the greater version, then the greater
+// timestamp as a safe tie-breaker.
+function newestPlan(plans: MissionPlan[]): MissionPlan | null {
+  if (plans.length === 0) return null;
+  return plans.reduce((best, p) => {
+    if (p.version > best.version) return p;
+    if (p.version === best.version && p.timestamp > best.timestamp) return p;
+    return best;
+  });
+}
+
+// Merge an agent view, never regressing a ready agent back to idle and never
+// overwriting a newer live response.
+function mergeAgent(
+  live: AgentView | undefined,
+  snap: AgentView | undefined,
+): AgentView {
+  const base = live ?? snap;
+  if (!base) {
+    return {
+      callsign: snap?.callsign ?? live?.callsign ?? "",
+      name: snap?.name ?? live?.name ?? "",
+      lifecycle: "idle",
+      last_analysis: null,
+      confidence: null,
+      has_responded: false,
+    };
+  }
+  // Live takes precedence for response state; snapshot only fills gaps.
+  if (live && live.has_responded) return live;
+  if (snap && snap.has_responded) return snap;
+  return base;
+}
+
 function applySnapshot(state: MissionState, snapshot: MissionStateSnapshot): MissionState {
-  // Preserve newer socket data if a socket already advanced past the snapshot.
+  // Always take the scenario from the snapshot when present (it is the source of
+  // truth for configuration); otherwise keep what the socket established.
   const scenario = snapshot.scenario ?? state.scenario;
   const context = scenario?.context ?? state.context;
 
-  const baseAgents = seedAgents(scenario, []);
+  // Merge events: live events (with their dedup keys) first, then any unique
+  // snapshot events. This prevents a late snapshot from removing newer events.
+  const mergedEvents = mergeByKey(
+    state.events,
+    snapshot.memory?.events,
+    eventKey,
+  ).sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+
+  // Merge plan history by stable key (id, then version:timestamp).
+  const mergedPlans = mergeByKey(
+    state.planHistory,
+    snapshot.memory?.plan_history,
+    planKey,
+  ).sort((a, b) => (a.version - b.version) || (a.timestamp < b.timestamp ? -1 : 1));
+
+  const currentPlan = newestPlan(mergedPlans) ?? state.currentPlan;
+
+  // Merge agent views: snapshot seeds identities/status; live responses win.
+  const snapshotAgents = new Map<string, AgentView>();
   if (snapshot.agents) {
     for (const a of snapshot.agents) {
-      baseAgents[a.callsign] = {
-        ...(baseAgents[a.callsign] ?? {
-          callsign: a.callsign,
-          name: a.name,
-          lifecycle: "idle" as const,
-          last_analysis: null,
-          confidence: null,
-          has_responded: false,
-        }),
+      const view: AgentView = {
+        callsign: a.callsign,
         name: a.name,
         lifecycle: a.status === "thinking" ? "thinking" : "idle",
         last_analysis: a.last_output,
+        confidence: null,
+        has_responded: a.status === "thinking" ? false : false,
       };
+      snapshotAgents.set(a.callsign, view);
     }
   }
-  // Merge live agent views that have already produced responses.
-  for (const [callsign, live] of Object.entries(state.agents)) {
-    if (live.has_responded) baseAgents[callsign] = live;
+  // Include scenario agents so freshly-seeded agents are represented.
+  if (scenario?.agents) {
+    for (const callsign of scenario.agents) {
+      if (!snapshotAgents.has(callsign)) {
+        snapshotAgents.set(callsign, {
+          callsign,
+          name: callsign,
+          lifecycle: "idle",
+          last_analysis: null,
+          confidence: null,
+          has_responded: false,
+        });
+      }
+    }
+  }
+  const mergedAgents: Record<string, AgentView> = {};
+  const callsigns = new Set<string>([
+    ...Object.keys(state.agents),
+    ...snapshotAgents.keys(),
+  ]);
+  for (const callsign of callsigns) {
+    mergedAgents[callsign] = mergeAgent(state.agents[callsign], snapshotAgents.get(callsign));
   }
 
-  const events = snapshot.memory?.events ?? state.events;
-  const planHistory = snapshot.memory?.plan_history ?? state.planHistory;
-  const currentPlan = planHistory[planHistory.length - 1] ?? state.currentPlan;
+  // Merge agent responses from snapshot.memory.responses (if the backend
+  // returns them) by their composite key, without overwriting a newer live one.
+  const mergedResponses: AgentResponse[] = [];
+  const liveResponseKeys = new Set(state.feed.filter((f) => f.kind === "response").map((f) => f.id));
+  if (snapshot.memory?.responses) {
+    for (const r of snapshot.memory.responses) {
+      const k = responseKey(r);
+      if (!liveResponseKeys.has(`resp-${k}`) && !state.seenResponseKeys.has(k)) {
+        mergedResponses.push(r);
+      }
+    }
+  }
+
+  // Rebuild dedupe sets from the merged collections so subsequent socket
+  // duplicates remain suppressed.
+  const seenEventKeys = new Set<string>(mergedEvents.map(eventKey));
+  const seenPlanKeys = new Set<string>(mergedPlans.map(planKey));
+  const seenResponseKeys = new Set<string>([
+    ...state.seenResponseKeys,
+    ...mergedResponses.map(responseKey),
+  ]);
 
   const runtime: RuntimeStatus =
     snapshot.status === "completed"
       ? "stabilized"
       : snapshot.status === "error"
         ? "error"
-        : events.length > 0 || planHistory.length > 0
+        : mergedEvents.length > 0 || mergedPlans.length > 0
           ? "active"
           : state.runtime;
+
+  // Apply merged snapshot responses into the agent views without regression.
+  const agents = mergedResponses.length > 0
+    ? applyMergedResponses(mergedAgents, mergedResponses)
+    : mergedAgents;
 
   return {
     ...state,
     scenario,
     context,
-    agents: baseAgents,
-    events,
-    planHistory,
+    agents,
+    events: mergedEvents,
+    planHistory: mergedPlans,
     currentPlan,
     runtime,
+    seenEventKeys,
+    seenPlanKeys,
+    seenResponseKeys,
     errorMessage: null,
-    snapshotGeneration: state.snapshotGeneration + 1,
   };
 }
+
+// Apply snapshot-only responses to agent views (a response from the snapshot
+// that has no newer live equivalent). Never marks a ready agent as idle.
+function applyMergedResponses(
+  agents: Record<string, AgentView>,
+  responses: AgentResponse[],
+): Record<string, AgentView> {
+  const next = { ...agents };
+  for (const r of responses) {
+    const existing = next[r.callsign];
+    next[r.callsign] = {
+      callsign: r.callsign,
+      name: r.agent_name || existing?.name || r.callsign,
+      lifecycle: "ready",
+      last_analysis: r.analysis,
+      confidence: Number.isFinite(r.confidence) ? r.confidence : existing?.confidence ?? null,
+      has_responded: true,
+    };
+  }
+  return next;
+}
+
 
 function handleMessage(state: MissionState, message: ServerMessage): MissionState {
   switch (message.type) {
