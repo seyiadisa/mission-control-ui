@@ -10,6 +10,7 @@ import type {
   MissionStateSnapshot,
   OverallRisk,
   ScenarioDefinition,
+  ServerMessage,
 } from "./types";
 import { RESTART_ENDPOINT, STATE_ENDPOINT } from "./config";
 
@@ -148,32 +149,113 @@ export function parseStateSnapshot(value: unknown): MissionStateSnapshot | null 
         .map(parseAgentSnapshot)
         .filter((a): a is AgentSnapshot => a !== null)
     : [];
+  const memoryObj = isObject(value.memory) ? value.memory : undefined;
+  const memory: MissionStateSnapshot["memory"] = memoryObj
+    ? {
+        version: asNumber(memoryObj.version),
+        current_risk: parseRisk(memoryObj.current_risk),
+        // The backend may return history under either the canonical keys
+        // (`events`/`plan_history`) or the aliased keys (`recent_events`/
+        // `latest_plan`). Prefer canonical, fall back to alias, and accept
+        // both when present (dedupe happens in the reducer merge).
+        events: normalizeMemoryEvents(memoryObj.events, memoryObj.recent_events),
+        plan_history: normalizeMemoryPlans(memoryObj.plan_history, memoryObj.latest_plan),
+        responses: Array.isArray(memoryObj.responses)
+          ? memoryObj.responses
+              .map(parseAgentResponse)
+              .filter((r): r is AgentResponse => r !== null)
+          : undefined,
+      }
+    : undefined;
   return {
     status: value.status === "completed" || value.status === "error" || value.status === "idle"
       ? value.status
       : "running",
     scenario: isObject(value.scenario) ? parseScenario(value.scenario) ?? undefined : undefined,
     agents,
-    memory: isObject(value.memory)
-      ? {
-          version: asNumber(value.memory.version),
-          current_risk: parseRisk(value.memory.current_risk),
-          plan_history: Array.isArray(value.memory.plan_history)
-            ? value.memory.plan_history
-                .map(parsePlan)
-                .filter((p): p is MissionPlan => p !== null)
-            : undefined,
-          events: Array.isArray(value.memory.events)
-            ? value.memory.events
-                .map(parseEvent)
-                .filter((e): e is MissionEvent => e !== null)
-            : undefined,
-        }
-      : undefined,
+    memory,
   };
 }
 
-// Fetches the current mission snapshot for hydration on load and reconnect.
+// Resolve a memory collection from canonical + aliased backend field names.
+// Returns undefined when neither field is present, so the reducer knows there
+// is nothing to merge (and does not mistake an absent field for an empty list).
+function normalizeMemoryEvents(
+  canonical: unknown,
+  alias: unknown,
+): MissionEvent[] | undefined {
+  const fromCanonical = Array.isArray(canonical)
+    ? canonical.map(parseEvent).filter((e): e is MissionEvent => e !== null)
+    : [];
+  const fromAlias = Array.isArray(alias)
+    ? alias.map(parseEvent).filter((e): e is MissionEvent => e !== null)
+    : [];
+  if (fromCanonical.length === 0 && fromAlias.length === 0) return undefined;
+  return [...fromCanonical, ...fromAlias];
+}
+
+function normalizeMemoryPlans(
+  canonical: unknown,
+  alias: unknown,
+): MissionPlan[] | undefined {
+  const fromCanonical = Array.isArray(canonical)
+    ? canonical.map(parsePlan).filter((p): p is MissionPlan => p !== null)
+    : [];
+  const fromAlias = alias && isObject(alias)
+    ? [parsePlan(alias)].filter((p): p is MissionPlan => p !== null)
+    : [];
+  if (fromCanonical.length === 0 && fromAlias.length === 0) return undefined;
+  return [...fromCanonical, ...fromAlias];
+}
+
+// Network-boundary validation for incoming WebSocket frames.
+// Every supported message type is validated exactly; unknown types and
+// malformed payloads are rejected (return null) so they never reach the
+// reducer. Reuses the existing per-entity parsers rather than duplicating.
+export function parseServerMessage(value: unknown): ServerMessage | null {
+  if (!isObject(value)) return null;
+  if (typeof value.type !== "string") return null;
+  const data = value.data;
+  if (!isObject(data)) return null;
+
+  switch (value.type) {
+    case "mission_started": {
+      const scenario = parseScenario(data.scenario);
+      if (!scenario) return null;
+      const event_count = asNumber(data.event_count, scenario.event_count);
+      return { type: "mission_started", data: { scenario, event_count } };
+    }
+    case "event": {
+      const event = parseEvent(data);
+      return event ? { type: "event", data: event } : null;
+    }
+    case "agent_response": {
+      const response = parseAgentResponse(data);
+      return response ? { type: "agent_response", data: response } : null;
+    }
+    case "mission_plan": {
+      const plan = parsePlan(data);
+      return plan ? { type: "mission_plan", data: plan } : null;
+    }
+    case "mission_complete": {
+      return {
+        type: "mission_complete",
+        data: {
+          status: asString(data.status, "completed"),
+          plan_version:
+            typeof data.plan_version === "number" ? data.plan_version : undefined,
+        },
+      };
+    }
+    case "error": {
+      const message = asString(data.message);
+      if (!message) return null;
+      return { type: "error", data: { message } };
+    }
+    default:
+      return null;
+  }
+}
 export async function fetchMissionState(
   signal?: AbortSignal,
 ): Promise<MissionStateSnapshot | null> {

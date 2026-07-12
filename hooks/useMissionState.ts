@@ -7,9 +7,8 @@
 
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { createInitialState, missionReducer } from "@/lib/mission-reducer";
-import { fetchMissionState, requestRestart } from "@/lib/api";
+import { fetchMissionState, parseServerMessage, requestRestart } from "@/lib/api";
 import { RECONNECT_BACKOFF, WS_URL } from "@/lib/config";
-import type { ServerMessage } from "@/lib/types";
 
 export interface MissionController {
   state: ReturnType<typeof createInitialState>;
@@ -84,14 +83,11 @@ export function useMissionState(): MissionController {
       } catch {
         return;
       }
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        "type" in parsed &&
-        "data" in parsed
-      ) {
-        dispatch({ type: "message", message: parsed as ServerMessage });
-      }
+      // Validate at the network boundary: unknown types and malformed payloads
+      // are dropped before they can reach the reducer.
+      const message = parseServerMessage(parsed);
+      if (!message) return;
+      dispatch({ type: "message", message });
     };
 
     ws.onerror = () => {
