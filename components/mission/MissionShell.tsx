@@ -6,7 +6,6 @@
 
 import type { ReactNode } from "react";
 import { MissionProvider, useMissionContext } from "@/components/mission/MissionContext";
-import { useRouter } from "next/navigation";
 import { useClock } from "@/hooks/useClock";
 import { MissionHeader } from "@/components/mission/MissionHeader";
 import { ConnectionBanner } from "@/components/mission/ConnectionBanner";
@@ -14,6 +13,8 @@ import { LiveEventTicker } from "@/components/mission/LiveEventTicker";
 import { RestartControl } from "@/components/mission/RestartControl";
 
 interface MissionShellProps {
+  title: string;
+  nav: { label: string; target: string } | null;
   left: ReactNode;
   center: ReactNode;
   right: ReactNode;
@@ -22,22 +23,23 @@ interface MissionShellProps {
   children?: ReactNode;
 }
 
-function ShellInner({ left, center, right, centerClassName, children }: MissionShellProps) {
-  const router = useRouter();
+function ShellInner({ title, nav, left, center, right, centerClassName, children }: MissionShellProps) {
   const { state, restart, isRestarting } = useMissionContext();
   const clock = useClock();
 
   return (
     <div className="flex flex-col h-screen overflow-hidden">
       <MissionHeader
+        title={title}
         scenarioName={state.scenario?.name ?? "CARACAS + LA GUAIRA"}
         connection={state.connection}
         runtime={state.runtime}
         risk={state.currentPlan?.overall_risk ?? null}
         planVersion={state.currentPlan?.version ?? null}
-        eventCount={state.events.length}
+        eventReceived={state.events.length}
+        eventTotal={state.scenario?.event_count ?? null}
         clock={clock}
-        onOverview={() => router.push("/")}
+        nav={nav}
         restartControl={
           <RestartControl onRestart={restart} restarting={isRestarting} />
         }

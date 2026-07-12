@@ -14,6 +14,8 @@ import { useMissionContext } from "@/components/mission/MissionContext";
 export default function OperationsPage() {
   return (
     <MissionShell
+      title="Geospatial Operations"
+      nav={{ label: "OVERVIEW", target: "/" }}
       left={
         <div className="hidden lg:block w-[22%] min-w-[240px] shrink-0">
           <TimelineRegion />

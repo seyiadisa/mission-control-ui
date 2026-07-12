@@ -150,6 +150,8 @@ export interface MissionStateSnapshot {
     current_risk?: OverallRisk;
     plan_history?: MissionPlan[];
     events?: MissionEvent[];
+    // Optional agent responses persisted by the backend; merged without
+    // overwriting newer live responses.
     responses?: AgentResponse[];
     [key: string]: unknown;
   };
@@ -185,6 +187,14 @@ export interface FeedItem {
   label: string;
 }
 
+// Map layer visibility toggles. Only layers with real geometry are exposed;
+// hospital/road toggles are intentionally absent until coordinates exist.
+export interface LayerVisibility {
+  epicenter: boolean;
+  radius: boolean;
+  events: boolean;
+}
+
 export interface MissionState {
   connection: ConnectionStatus;
   runtime: RuntimeStatus;
@@ -202,6 +212,4 @@ export interface MissionState {
   feed: FeedItem[];
   latestFeedItem: FeedItem | null;
   errorMessage: string | null;
-  // Bumped on every successful REST/WS hydration so the UI can ignore stale data.
-  snapshotGeneration: number;
 }

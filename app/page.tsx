@@ -10,6 +10,8 @@ import { useMissionContext } from "@/components/mission/MissionContext";
 export default function OverviewPage() {
   return (
     <MissionShell
+      title="Earthquake Response"
+      nav={{ label: "GEO OPS", target: "/operations" }}
       left={
         <div className="w-[22%] min-w-[240px] shrink-0">
           <TimelineRegion />

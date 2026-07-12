@@ -1,15 +1,19 @@
 import type { ConnectionStatus, OverallRisk, RuntimeStatus } from "@/lib/types";
 import type { ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { formatEventProgress } from "@/lib/ui-helpers";
 
 interface MissionHeaderProps {
+  title: string;
   scenarioName: string;
   connection: ConnectionStatus;
   runtime: RuntimeStatus;
   risk: OverallRisk | null;
   planVersion: number | null;
-  eventCount: number;
+  eventReceived: number;
+  eventTotal: number | null;
   clock: string;
-  onOverview: () => void;
+  nav: { label: string; target: string } | null;
   restartControl: ReactNode;
 }
 
@@ -36,16 +40,19 @@ const RUNTIME_LABEL: Record<RuntimeStatus, string> = {
 };
 
 export function MissionHeader({
+  title,
   scenarioName,
   connection,
   runtime,
   risk,
   planVersion,
-  eventCount,
+  eventReceived,
+  eventTotal,
   clock,
-  onOverview,
+  nav,
   restartControl,
 }: MissionHeaderProps) {
+  const router = useRouter();
   return (
     <header className="flex justify-between items-center h-12 px-6 w-full bg-carbon border-b border-steel-line shrink-0 z-40">
       <div className="flex items-center gap-4 min-w-0">
@@ -57,7 +64,7 @@ export function MissionHeader({
         </span>
         <div className="h-4 w-px bg-steel-line" aria-hidden />
         <span className="font-display text-sm font-semibold text-ash tracking-widest uppercase whitespace-nowrap">
-          GEOSPATIAL OPERATIONS
+          {title}
         </span>
         <span
           className={`font-mono text-[10px] tracking-wider px-2 py-0.5 border rounded-sm ${
@@ -81,9 +88,7 @@ export function MissionHeader({
             SCENARIO: {scenarioName}
           </span>
           {planVersion != null && <span>PLAN v{planVersion}</span>}
-          <span>
-            EVENT {Math.min(eventCount, 99)}/{eventCount}
-          </span>
+          <span>{formatEventProgress(eventReceived, eventTotal)}</span>
           <span className="text-bone tabular-nums">{clock}</span>
         </div>
         {risk && (
@@ -94,13 +99,15 @@ export function MissionHeader({
           </span>
         )}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOverview}
-            className="px-3 py-1 border border-steel-line rounded-sm hover:bg-surface-low hover:text-bone transition-colors font-display text-sm tracking-wide text-ash"
-          >
-            OVERVIEW
-          </button>
+          {nav && (
+            <button
+              type="button"
+              onClick={() => router.push(nav.target)}
+              className="px-3 py-1 border border-steel-line rounded-sm hover:bg-surface-low hover:text-bone transition-colors font-display text-sm tracking-wide text-ash"
+            >
+              {nav.label}
+            </button>
+          )}
           {restartControl}
         </div>
       </div>
